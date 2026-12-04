@@ -132,6 +132,46 @@ def language_chart(languages, compact=False):
     return svg(width, height, "Code language distribution by size in public, non-fork repositories", content)
 
 
+STATS_HOSTS = ("github-stats-extended.vercel.app", "github-readme-stats-fast.vercel.app")
+
+
+def valid_stats_card(card):
+    root = ElementTree.fromstring(card)
+    text = "".join(root.itertext())
+    return (root.tag == "{http://www.w3.org/2000/svg}svg"
+            and root.get("viewBox") == "0 0 467 195"
+            and "CHENHUI" in text.upper()
+            and "Total Stars Earned:" in text)
+
+
+def refresh_stats_card(path, theme):
+    for host in STATS_HOSTS:
+        url = f"https://{host}/api?username=CHENHUI-X&show_icons=true&theme={theme}"
+        try:
+            card = subprocess.check_output([
+                "curl", "--fail", "--silent", "--show-error", "--location",
+                "--proto", "=https", "--proto-redir", "=https",
+                "--connect-timeout", "8", "--max-time", "18", url,
+            ], timeout=20)
+            if not valid_stats_card(card):
+                raise ValueError("unexpected stats SVG")
+        except (subprocess.SubprocessError, OSError, ElementTree.ParseError, ValueError) as error:
+            print(f"::warning::{host} did not return a valid {theme} stats card ({type(error).__name__}).")
+            continue
+        path.write_bytes(card)
+        return card
+
+    try:
+        cached = path.read_bytes()
+        if valid_stats_card(cached):
+            print(f"Using cached {theme} GitHub stats.")
+            return cached
+    except (OSError, ElementTree.ParseError):
+        pass
+    print(f"::warning::No valid {theme} stats cache; leaving its existing profile rows unchanged.")
+    return None
+
+
 def main():
     cursor = None
     languages = Counter()
@@ -156,19 +196,10 @@ def main():
     output = Path(__file__).resolve().parents[1] / "assets"
     output.mkdir(exist_ok=True)
     lines = (output.parent / "profile.sh").read_text(encoding="utf-8").strip().splitlines()
-    # Cache the original card so transient service failures do not break the profile.
     for theme, filename in [("default", "github-stats.svg"), ("dark", "github-stats-dark.svg")]:
-        url = f"https://github-readme-stats-ouuan.vercel.app/api?username=CHENHUI-X&show_icons=true&theme={theme}"
-        card = subprocess.check_output([
-            "curl", "--fail", "--silent", "--show-error", "--location",
-            "--retry", "2", "--retry-all-errors", "--connect-timeout", "8",
-            "--max-time", "18", url,
-        ], timeout=65)
-        root = ElementTree.fromstring(card)
-        text = "".join(root.itertext())
-        if "CHENHUI" not in text.upper() or "Total Stars Earned:" not in text:
-            raise ValueError("GitHub Readme Stats did not return this profile's card")
-        (output / filename).write_bytes(card)
+        card = refresh_stats_card(output / filename, theme)
+        if card is None:
+            continue
         intro = intro_card(lines, dark=theme == "dark").encode("utf-8")
         for compact in [False, True]:
             suffix = ("-mobile" if compact else "") + ("-dark" if theme == "dark" else "")
